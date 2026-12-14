@@ -1,0 +1,42 @@
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:stable
+    container_name: lendloop-n8n
+    restart: unless-stopped
+    ports:
+      - "${N8N_PORT:-5678}:5678"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=${N8N_PROTOCOL:-http}
+      - WEBHOOK_URL=${N8N_WEBHOOK_URL:-http://localhost:5678/}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:-dev-only-replace-with-openssl-rand-hex-32}
+      - GENERIC_TIMEZONE=UTC
+      # Allow built-in Node crypto for HMAC-SHA256 verification/signing in Code nodes
+      - NODE_FUNCTION_ALLOW_BUILTIN=crypto
+      # Allow reading secrets from container env vars rather than embedding in workflow JSON
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      # LendLoop integration configuration (injected via .env, never hardcoded in workflow JSON)
+      - CONVEX_SITE_URL=${CONVEX_SITE_URL:-}
+      - CONVEX_TO_N8N_HMAC_SECRET=${CONVEX_TO_N8N_HMAC_SECRET:-}
+      - N8N_TO_CONVEX_HMAC_SECRET=${N8N_TO_CONVEX_HMAC_SECRET:-}
+      - LENDLOOP_FROM_EMAIL=${LENDLOOP_FROM_EMAIL:-notifications@lendloop.local}
+      - LENDLOOP_OPS_ALERT_EMAIL=${LENDLOOP_OPS_ALERT_EMAIL:-ops@lendloop.local}
+    volumes:
+      - n8n_storage:/home/node/.n8n
+      - ./n8n/workflows:/home/node/workflows:ro
+    depends_on:
+      - mailpit
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: lendloop-mailpit
+    restart: unless-stopped
+    ports:
+      - "8025:8025" # Local inbox web UI -> http://localhost:8025
+      - "1025:1025" # SMTP server (reachable from n8n at host "mailpit", port 1025)
+
+volumes:
+  n8n_storage:

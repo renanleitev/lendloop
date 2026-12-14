@@ -1,0 +1,245 @@
+{
+  "name": "LendLoop — Request Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request-event",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000001",
+      "name": "Webhook (Borrow Event)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "lendloop-request-event"
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst secret = $env.CONVEX_TO_N8N_HMAC_SECRET || '';\nif (!secret) {\n  throw new Error('CONVEX_TO_N8N_HMAC_SECRET is not configured in n8n environment');\n}\n\nconst item = $input.first();\nconst headers = {};\nfor (const [k, v] of Object.entries(item.json.headers || {})) {\n  headers[k.toLowerCase()] = String(v);\n}\n\nconst timestamp = headers['x-lendloop-timestamp'] || '';\nconst signature = headers['x-lendloop-signature'] || '';\n\nfunction fail(reason) {\n  return [{ json: { authorized: false, reason } }];\n}\n\nif (!/^\\d+$/.test(timestamp) || !/^v1=[0-9a-f]{64}$/.test(signature)) {\n  return fail('Missing or malformed HMAC headers');\n}\n\nconst nowSec = Math.floor(Date.now() / 1000);\nif (Math.abs(nowSec - parseInt(timestamp, 10)) > 300) {\n  return fail('Timestamp outside 5-minute replay window');\n}\n\nlet rawBody;\ntry {\n  if (item.binary && item.binary.data) {\n    const buf = await this.helpers.getBinaryDataBuffer(0, 'data');\n    rawBody = buf.toString('utf8');\n  } else {\n    rawBody = JSON.stringify(item.json.body || {});\n  }\n} catch {\n  rawBody = JSON.stringify(item.json.body || {});\n}\n\nlet pathname = '/webhook/lendloop-request-event';\ntry {\n  if (item.json.webhookUrl) {\n    pathname = new URL(item.json.webhookUrl).pathname;\n  }\n} catch {}\n\nconst canonical = `${timestamp}.POST.${pathname}.${rawBody}`;\nconst expected = 'v1=' + crypto.createHmac('sha256', secret).update(canonical).digest('hex');\n\nconst expectedBuf = Buffer.from(expected, 'utf8');\nconst providedBuf = Buffer.from(signature, 'utf8');\nif (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {\n  return fail('HMAC signature mismatch');\n}\n\n// Parse and keep ONLY the minimal fields required for notification\nconst body = typeof item.json.body === 'object' && item.json.body !== null\n  ? item.json.body\n  : JSON.parse(rawBody);\n\nconst eventId = String(body.eventId || '');\nconst eventType = String(body.eventType || '');\nconst loanId = String(body.loanId || '');\nconst toolName = String(body.toolName || 'Tool');\nconst startDate = String(body.startDate || '');\nconst endDate = String(body.endDate || '');\nconst recipientEmail = String(body.recipientEmail || '');\nconst recipientName = String(body.recipientName || 'Neighbor');\nconst actorName = String(body.actorName || 'A neighbor');\n\nif (!recipientEmail) {\n  throw new Error(`Missing recipientEmail for event ${eventId}`);\n}\n\nconst templates = {\n  'loan.requested': {\n    subject: `[LendLoop] ${actorName} requested to borrow your ${toolName}`,\n    text: `Hi ${recipientName},\\n\\n${actorName} requested to borrow your \"${toolName}\" from ${startDate} to ${endDate}.\\n\\nSign in to LendLoop to approve or decline this request.\\n\\n— LendLoop`\n  },\n  'loan.approved': {\n    subject: `[LendLoop] Approved: ${toolName} (${startDate} – ${endDate})`,\n    text: `Hi ${recipientName},\\n\\nGood news! ${actorName} approved your request to borrow \"${toolName}\" from ${startDate} to ${endDate}.\\n\\nPlease coordinate pickup and return it on time.\\n\\n— LendLoop`\n  },\n  'loan.declined': {\n    subject: `[LendLoop] Update on your request for ${toolName}`,\n    text: `Hi ${recipientName},\\n\\n${actorName} was unable to approve your borrow request for \"${toolName}\" (${startDate} – ${endDate}).\\n\\nBrowse LendLoop to see other available tools in the neighborhood.\\n\\n— LendLoop`\n  },\n  'loan.returned': {\n    subject: `[LendLoop] Return confirmed: ${toolName}`,\n    text: `Hi ${recipientName},\\n\\n${actorName} marked \"${toolName}\" as returned. Thanks for being a great neighbor!\\n\\n— LendLoop`\n  }\n};\n\nconst tpl = templates[eventType] || {\n  subject: `[LendLoop] Loan update for ${toolName}`,\n  text: `Hi ${recipientName},\\n\\nThere is an update (${eventType}) on \"${toolName}\" (${startDate} – ${endDate}).\\n\\n— LendLoop`\n};\n\nreturn [{\n  json: {\n    authorized: true,\n    eventId,\n    eventType,\n    loanId,\n    recipientEmail,\n    emailSubject: tpl.subject,\n    emailText: tpl.text\n  }\n}];"
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000002",
+      "name": "Verify HMAC & Minimize Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-auth-true",
+              "leftValue": "={{ $json.authorized }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000003",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'Unauthorized', reason: $json.reason }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000004",
+      "name": "Respond 401 Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [940, 440]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.LENDLOOP_FROM_EMAIL || 'notifications@lendloop.local' }}",
+        "toEmail": "={{ $json.recipientEmail }}",
+        "subject": "={{ $json.emailSubject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.emailText }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000005",
+      "name": "Send Notification Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [940, 200],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "smtp": {
+          "name": "LendLoop Local SMTP (Mailpit)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst baseUrl = ($env.CONVEX_SITE_URL || '').replace(/\\/$/, '');\nconst secret = $env.N8N_TO_CONVEX_HMAC_SECRET || '';\n\nif (!baseUrl || !secret) {\n  throw new Error('CONVEX_SITE_URL or N8N_TO_CONVEX_HMAC_SECRET not configured');\n}\n\nconst prev = $('Verify HMAC & Minimize Payload').first().json;\nconst path = '/api/automation/notification-status';\nconst body = JSON.stringify({\n  idempotencyKey: prev.eventId,\n  loanId: prev.loanId,\n  eventType: prev.eventType,\n  status: 'sent',\n  channel: 'email'\n});\nconst timestamp = String(Math.floor(Date.now() / 1000));\nconst canonical = `${timestamp}.POST.${path}.${body}`;\nconst signature = 'v1=' + crypto.createHmac('sha256', secret).update(canonical).digest('hex');\n\nreturn [{\n  json: {\n    url: `${baseUrl}${path}`,\n    timestamp,\n    signature,\n    body,\n    eventId: prev.eventId\n  }\n}];"
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000006",
+      "name": "Sign Convex Delivery Callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1180, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-LendLoop-Timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "X-LendLoop-Signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000007",
+      "name": "Write Delivery Status to Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1420, 200],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, eventId: $('Sign Convex Delivery Callback').first().json.eventId }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000008",
+      "name": "Respond 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1660, 200]
+    }
+  ],
+  "connections": {
+    "Webhook (Borrow Event)": {
+      "main": [
+        [
+          {
+            "node": "Verify HMAC & Minimize Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify HMAC & Minimize Payload": {
+      "main": [
+        [
+          {
+            "node": "Signature Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature Valid?": {
+      "main": [
+        [
+          {
+            "node": "Send Notification Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401 Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Notification Email": {
+      "main": [
+        [
+          {
+            "node": "Sign Convex Delivery Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign Convex Delivery Callback": {
+      "main": [
+        [
+          {
+            "node": "Write Delivery Status to Convex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Delivery Status to Convex": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true
+  },
+  "tags": [
+    {
+      "name": "lendloop"
+    }
+  ]
+}

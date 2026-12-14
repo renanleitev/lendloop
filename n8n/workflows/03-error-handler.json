@@ -1,0 +1,124 @@
+{
+  "name": "LendLoop — Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "c3d4e5f6-0003-4000-8000-000000000001",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst input = $input.first().json || {};\nconst workflowName = String(input.workflow?.name || 'Unknown LendLoop Workflow');\nconst executionId = String(input.execution?.id || `manual-${Date.now()}`);\nconst failedNode = String(input.execution?.lastNodeExecuted || 'Unknown Node');\nconst rawError = String(input.execution?.error?.message || 'Unspecified workflow failure');\n\n// Sanitize message to avoid accidentally echoing secrets or overly long stack traces\nconst errorMessage = rawError.replace(/v1=[0-9a-f]{64}/gi, 'v1=[REDACTED]').slice(0, 300);\n\nconst baseUrl = ($env.CONVEX_SITE_URL || '').replace(/\\/$/, '');\nconst secret = $env.N8N_TO_CONVEX_HMAC_SECRET || '';\nconst path = '/api/automation/error-log';\n\nconst payload = {\n  idempotencyKey: `err:${executionId}`,\n  workflowName,\n  executionId,\n  failedNode,\n  errorMessage\n};\nconst body = JSON.stringify(payload);\n\nlet timestamp = '';\nlet signature = '';\nif (baseUrl && secret) {\n  timestamp = String(Math.floor(Date.now() / 1000));\n  const canonical = `${timestamp}.POST.${path}.${body}`;\n  signature = 'v1=' + crypto.createHmac('sha256', secret).update(canonical).digest('hex');\n}\n\nreturn [{\n  json: {\n    workflowName,\n    executionId,\n    failedNode,\n    errorMessage,\n    canReportToConvex: Boolean(baseUrl && secret),\n    url: `${baseUrl}${path}`,\n    timestamp,\n    signature,\n    body,\n    alertSubject: `[LendLoop ALERT] Workflow failed: ${workflowName}`,\n    alertText: `A LendLoop n8n workflow failed and requires attention.\\n\\nWorkflow: ${workflowName}\\nExecution ID: ${executionId}\\nFailed Node: ${failedNode}\\nError: ${errorMessage}\\n\\nInspect full execution history in your n8n dashboard.`\n  }\n}];"
+      },
+      "id": "c3d4e5f6-0003-4000-8000-000000000002",
+      "name": "Sanitize & Sign Error Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.LENDLOOP_FROM_EMAIL || 'notifications@lendloop.local' }}",
+        "toEmail": "={{ $env.LENDLOOP_OPS_ALERT_EMAIL || 'ops@lendloop.local' }}",
+        "subject": "={{ $json.alertSubject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.alertText }}",
+        "options": {}
+      },
+      "id": "c3d4e5f6-0003-4000-8000-000000000003",
+      "name": "Send Ops Error Alert Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [720, 220],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "smtp": {
+          "name": "LendLoop Local SMTP (Mailpit)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-LendLoop-Timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "X-LendLoop-Signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "c3d4e5f6-0003-4000-8000-000000000004",
+      "name": "Log Failure to Convex Admin Panel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [720, 390],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Sanitize & Sign Error Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sanitize & Sign Error Report": {
+      "main": [
+        [
+          {
+            "node": "Send Ops Error Alert Email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log Failure to Convex Admin Panel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "tags": [
+    {
+      "name": "lendloop"
+    }
+  ]
+}
